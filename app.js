@@ -14,6 +14,8 @@ const EX_BASE = {
   bench:    {name:"Bankdrücken (Langhantel)", role:"main", sets:3, lo:8, hi:8, str:{sets:4, lo:5, hi:5}, inc:2.5, start:40, pause:"2,5 min"},
   bbrow:    {name:"Langhantelrudern vorgebeugt", role:"acc", sets:3, lo:8, hi:8, str:{sets:4, lo:6, hi:6}, inc:2.5, pause:"Supersatz"},
   dbpress:  {name:"Schulterdrücken stehend (Kurzhanteln)", role:"acc", sets:3, lo:8, hi:8, str:{sets:3, lo:6, hi:6}, inc:2, pause:"90 s"},
+  csrow:    {name:"Brustgestütztes Kurzhantelrudern", role:"acc", sets:3, lo:8, hi:8, str:{sets:4, lo:6, hi:6}, inc:2, pause:"Supersatz", tip:"Schrägbank auf 30–45°, Brust bleibt auf der Bank. Ellbogen eng zum Körper ziehen, oben kurz halten."},
+  halolift: {name:"Kettlebell Halo + Diagonal-Heben (halbkniend)", role:"steady", sets:3, lo:8, hi:8, per:"pro Seite", inc:4, pause:"60 s", tip:"Erst 6 Halos pro Richtung, dann halbkniend die Kettlebell von der Hüfte diagonal vor dem Körper bis über die gegenüberliegende Schulter führen. Becken und Oberkörper bleiben nach vorne gerichtet, langsam ablassen."},
   halo:     {name:"Kettlebell Halo + Half-Kneeling Press", role:"steady", sets:3, lo:8, hi:8, per:"pro Seite", inc:4, pause:"60 s", tip:"Kettlebell um den Kopf kreisen, dann einarmig drücken. Rippenbogen unten, kein Hohlkreuz."},
   dead:     {name:"Kreuzheben (konventionell)", role:"main", sets:3, lo:6, hi:6, str:{sets:4, lo:4, hi:4}, inc:5, start:45, pause:"3 min", tip:"Bewusst eine Wiederholung weniger als bei den anderen Hauptübungen: Die Ermüdung der Wirbelsäule ist neben dem Laufen der teuerste Faktor."},
   pullW:    {name:"Klimmzüge (breiter Griff)", link:"pull", role:"acc", sets:3, lo:5, hi:8, str:{sets:4, lo:4, hi:6}, bodyweight:true, pause:"Supersatz", tip:"Erst Wiederholungen steigern, dann Zusatzgewicht."},
@@ -35,7 +37,7 @@ const EX_BASE = {
 };
 const WORKOUTS_BASE = {
   A: {title:"Kraft A – Kniebeuge-Fokus", ex:["squat","pull","bss","suitcase"], min:45, int:""},
-  B: {title:"Kraft B – Bankdrücken-Fokus", ex:["bench","bbrow","dbpress","halo"], min:45, int:""},
+  B: {title:"Kraft B – Bankdrücken-Fokus", ex:["bench","row","dbpress","halolift"], min:45, int:""},
   C: {title:"Kraft C – Kreuzheben-Fokus", ex:["dead","pullW","lunge","tgu"], min:45, int:""},
 };
 const WARMUP = ["5 × Katze-Kuh, 10 × Hüftkreisen pro Seite, 10 × Schulterkreisen mit Band",
