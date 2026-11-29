@@ -60,7 +60,7 @@ const TODAY = iso(new Date());
 // ---------- state ----------
 const state = {
   tab: "day", date: TODAY, weekStart: mondayOf(TODAY),
-  settings: {...DEFAULTS}, sessions: {}, weights: {}, custom: {}, garmin: {}, source: "local", edit: null
+  settings: {...DEFAULTS}, sessions: {}, weights: {}, custom: {}, source: "local", edit: null
 };
 
 // ---------- your own changes to the plan (state.custom) ----------
@@ -190,12 +190,23 @@ function sessionCore(date) {
   if (!o) return x;
   return {...x, ...o, steps: o.steps && o.steps.length ? o.steps : x.steps, note: o.steps ? "" : x.note, edited: true};
 }
+// the app shows strength only: every other day of the plan is a free day
+const FREE = {kind:"rest", title:"Kein Krafttraining", dur:"", steps:["Heute steht keine Krafteinheit an."]};
+function strengthOnly(x) {
+  if (x.kind !== "strength") return {...FREE, movedFrom: x.movedFrom};
+  const W = WORKOUTS[x.w], y = {...x};
+  if (!y.light) y.dur = `${W.min} min`;
+  delete y.extra;
+  if (y.taper) y.taper = y.light ? "Woche nach Hyrox: Kraft nur leicht, halbe Sätze." : "Hyrox-Woche: Kraft nur leicht.";
+  return y;
+}
 function sessionFor(date) {
   if ((state.sessions[date] || {}).skip) {
-    const orig = sessionCore(date);
-    return {kind:"rest", title:"Ausgelassen", dur:"", steps:[`${orig.title} fällt in dieser Woche aus.`], skipped:true, orig};
+    const orig = strengthOnly(sessionCore(date));
+    if (orig.kind === "strength") return {kind:"rest", title:"Ausgelassen", dur:"", steps:[`${orig.title} fällt in dieser Woche aus.`], skipped:true, orig};
+    return orig;
   }
-  return sessionCore(date);
+  return strengthOnly(sessionCore(date));
 }
 // swap what happens on two days of the same week
 function swapDays(a, b) {
@@ -216,18 +227,6 @@ function resetWeek(ws) {
   }
 }
 const weekChanged = ws => [0,1,2,3,4,5,6].some(i => { const r = state.sessions[addDays(ws, i)] || {}; return r.src || r.skip; });
-// every editable endurance slot, with the first date it occurs (for showing its default)
-function enduranceSlots() {
-  const s = state.settings, out = [], seen = new Set();
-  for (let d = s.start; d < s.event; d = addDays(d, 1)) {
-    if (d === s.hyrox) continue;
-    const x = sessionBase(d);
-    if (!x.key || x.kind === "strength" || seen.has(x.key)) continue;
-    seen.add(x.key); out.push({key: x.key, date: d, base: x});
-  }
-  const order = {b1:0, b2:1, b3r:2, b3:3, b3t:4};
-  return out.sort((a, b) => { const pa = a.key.split("-")[0], pb = b.key.split("-")[0]; if (pa !== pb) return order[pa] - order[pb]; const wa = (parseInt(a.key.split("-")[1]) + 6) % 7, wb = (parseInt(b.key.split("-")[1]) + 6) % 7; return wa - wb || a.key.localeCompare(b.key); });
-}
 
 // ---------- progression ----------
 function exKey(id) { return EX[id].link || id; }
@@ -326,7 +325,7 @@ const put = (o, k, v) => { if (v !== undefined) o[k] = v; };
 const putN = (o, k, raw, v) => { if (raw === null) o[k] = null; else if (v !== undefined) o[k] = v; };   // null = "cleared by you"
 function cleanData(j) {
   j = isObj(j) ? j : {};
-  const out = {settings: {}, sessions: {}, weights: {}, custom: {}, garmin: {}};
+  const out = {settings: {}, sessions: {}, weights: {}, custom: {}};
   const st = isObj(j.settings) ? j.settings : {};
   for (const k of ["start", "block1End", "hyrox", "event"]) if (typeof st[k] === "string" && RE_DATE.test(st[k])) out.settings[k] = st[k];
   putN(out.settings, "ftp", st.ftp, vNum(st.ftp, 30, 700)); put(out.settings, "u", vNum(st.u, 0, 1e14));
@@ -393,25 +392,15 @@ function cleanData(j) {
       if (Object.keys(m).length) oc.days[b] = m;
     } }
   put(oc, "u", vNum(c.u, 0, 1e14));
-  for (const [d, g] of Object.entries(isObj(j.garmin) ? j.garmin : {})) {
-    if (!RE_DATE.test(d) || !isObj(g) || !Array.isArray(g.acts)) continue;
-    const acts = g.acts.filter(isObj).slice(0, 20).map(a => {
-      const o = {}; put(o, "id", vNum(a.id, 0, 1e15)); o.kind = vOne(a.kind, ["bike", "run", "other"]) || "other";
-      o.type = typeof a.type === "string" && /^[a-z0-9_]{0,40}$/.test(a.type) ? a.type : "";
-      o.name = vStr(a.name, 80) || ""; if (typeof a.start === "string" && /^\d\d:\d\d$/.test(a.start)) o.start = a.start;
-      put(o, "min", vNum(a.min, 0, 3000)); put(o, "km", vNum(a.km, 0, 2000)); put(o, "w", vNum(a.w, 0, 3000)); put(o, "hr", vNum(a.hr, 0, 300));
-      return o; });
-    const o = {acts}; put(o, "u", vNum(g.u, 0, 1e14)); out.garmin[d] = o;
-  }
   return out;
 }
-function adopt(c) { state.settings = {...DEFAULTS, ...c.settings}; state.sessions = c.sessions; state.weights = c.weights; state.custom = c.custom; state.garmin = c.garmin; applyCustom(); }
+function adopt(c) { state.settings = {...DEFAULTS, ...c.settings}; state.sessions = c.sessions; state.weights = c.weights; state.custom = c.custom; applyCustom(); }
 
 // ---------- storage (on this device) ----------
 const LS = "trainingsplan-v1";
 let storageOk = true;
 function lsLoad(){ try { adopt(cleanData(JSON.parse(localStorage.getItem(LS) || "{}"))); } catch(e){ storageOk = false; } }
-function lsSave(){ try { localStorage.setItem(LS, JSON.stringify({version:1, settings:state.settings, sessions:state.sessions, weights:state.weights, custom:state.custom, garmin:state.garmin})); storageOk = true; } catch(e){ storageOk = false; } setSync(); }
+function lsSave(){ try { localStorage.setItem(LS, JSON.stringify({version:1, settings:state.settings, sessions:state.sessions, weights:state.weights, custom:state.custom})); storageOk = true; } catch(e){ storageOk = false; } setSync(); }
 // every change stamps the record with `u` (ms) so two devices can be merged record by record
 function persist(path) {
   const now = Date.now(), [col, id] = (path || "").split("/");
@@ -441,7 +430,6 @@ const Sync = (() => {
     return r.json();
   };
   // --- encryption of the sync file: PBKDF2-SHA256 → AES-256-CTR + HMAC-SHA256 (encrypt-then-MAC).
-  // The same scheme is implemented in tools/garmin_sync.py.
   const ITER = 200000, TAG = "trainingsplan-enc-v1", te = new TextEncoder();
   const b64 = u8 => { let t = ""; for (let i = 0; i < u8.length; i += 0x8000) t += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(t); };
   const unb64 = t => Uint8Array.from(atob(t), ch => ch.charCodeAt(0));
@@ -476,8 +464,8 @@ const Sync = (() => {
   }
   const pickNewer = (a, b) => (!a ? b : !b ? a : ((b.u || 0) > (a.u || 0) ? b : a));
   function merge(local, remote) {
-    const out = {settings: pickNewer(local.settings, remote.settings) || {}, custom: pickNewer(local.custom, remote.custom) || {}, sessions: {}, weights: {}, garmin: {}};
-    for (const k of ["sessions", "weights", "garmin"]) {
+    const out = {settings: pickNewer(local.settings, remote.settings) || {}, custom: pickNewer(local.custom, remote.custom) || {}, sessions: {}, weights: {}};
+    for (const k of ["sessions", "weights"]) {
       const keys = new Set([...Object.keys(local[k] || {}), ...Object.keys(remote[k] || {})]);
       keys.forEach(id => { out[k][id] = pickNewer((local[k] || {})[id], (remote[k] || {})[id]); });
     }
@@ -499,7 +487,7 @@ const Sync = (() => {
     if (f.truncated) text = await (await fetch(f.raw_url)).text();
     try { return JSON.parse(text || "{}"); } catch(e) { return {}; }
   }
-  const snapshot = () => ({app:"trainingsplan", version:1, settings:state.settings, sessions:state.sessions, weights:state.weights, custom:state.custom, garmin:state.garmin});
+  const snapshot = () => ({app:"trainingsplan", version:1, settings:state.settings, sessions:state.sessions, weights:state.weights, custom:state.custom});
   async function run() {
     if (!cfg.token) return;
     if (busy) { again = true; return; }
@@ -581,45 +569,23 @@ function header() {
   document.getElementById("viewTitle").textContent = {day:"Training", week:"Woche", plan:"Plan", progress:"Fortschritt", edit:"Plan anpassen"}[state.tab];
 }
 
-// ---------- Garmin ----------
-// state.garmin[date] = {acts:[{id, kind:"bike"|"run"|"other", type, name, min, km, w, hr}], u}
-// filled by tools/garmin_sync.py via the sync gist; rad and lauf days tick themselves off
-const GARMIN_TYPES = {road_biking:"Rennrad", indoor_cycling:"Indoor-Rad", virtual_ride:"Virtuelle Ausfahrt", cycling:"Rad", gravel_cycling:"Gravel", mountain_biking:"MTB",
-  running:"Laufen", treadmill_running:"Laufband", trail_running:"Trail", strength_training:"Krafttraining", indoor_rowing:"Rudern"};
-const garminActs = d => ((state.garmin || {})[d] || {}).acts || [];
-function garminMatch(d, x) {
-  if (x.kind !== "bike" && x.kind !== "run") return [];
-  return garminActs(d).filter(a => a.kind === x.kind);
-}
-// explicit tick wins (true or false); otherwise a matching Garmin activity counts
-function isDone(d, x) {
-  const r = state.sessions[d] || {};
-  if (r.done === true || r.done === false) return r.done;
-  return garminMatch(d, x).length > 0;
-}
-function actLine(a) {
-  const parts = [GARMIN_TYPES[a.type] || a.name || "Aktivität"];
-  if (a.min) parts.push(`${Math.round(a.min)} min`);
-  if (a.km) parts.push(`${num(Math.round(a.km * 10) / 10)} km`);
-  if (a.w) parts.push(`${Math.round(a.w)} W`);
-  if (a.hr) parts.push(`Ø ${Math.round(a.hr)} bpm`);
-  return parts.join(" · ");
-}
+// a day counts as done when you tick it
+const isDone = d => (state.sessions[d] || {}).done === true;
 
 function renderDay() {
   const d = state.date, x = sessionFor(d), rec = state.sessions[d] || {};
-  const done = isDone(d, x), auto = done && rec.done !== true && garminMatch(d, x).length > 0;
+  const done = isDone(d);
   let h = `<div class="daynav">
     <button class="iconbtn" id="prevDay" aria-label="Vorheriger Tag">‹</button>
     <div class="daytitle"><div class="d">${fmtLong(d)}</div>${d !== TODAY ? `<button class="today-link" id="toToday">Zu heute springen</button>` : `<span class="muted" style="font-size:13px">Heute · ${esc(phaseOf(d).label)}</span>`}</div>
     <button class="iconbtn" id="nextDay" aria-label="Nächster Tag">›</button></div>`;
-  if (x.deload) h += `<div class="notice">Entlastungswoche: Ausdauer mit etwa 60 % Umfang, Kraft nach Entlastungsschema.</div>`;
+  if (x.deload) h += `<div class="notice">Entlastungswoche: Kraft nach Entlastungsschema.</div>`;
   if (x.taper) h += `<div class="notice">${esc(x.taper)}</div>`;
   h += `<section class="card"><div class="session-head"><div>
       <span class="tag k-${x.kind}">${kindLabel[x.kind]}</span>
       <h2 style="margin-top:6px">${esc(x.title)}</h2>
       <div class="meta">${[x.dur, x.intensity].filter(Boolean).map(esc).join(" · ")}</div></div>
-      ${x.kind !== "rest" ? `<button class="donebtn" id="doneBtn" aria-pressed="${done}">${done ? (auto ? "✓ Garmin" : "✓ Erledigt") : "Erledigt"}</button>` : ""}
+      ${x.kind !== "rest" ? `<button class="donebtn" id="doneBtn" aria-pressed="${done}">${done ? "✓ Erledigt" : "Erledigt"}</button>` : ""}
     </div>`;
   if (!fixedDate(d)) {
     const moved = x.movedFrom || (x.orig && x.orig.movedFrom);
@@ -637,7 +603,6 @@ function renderDay() {
       }).join("")}<p class="muted" style="margin:6px 0 0;font-size:12.5px">Die beiden Tage tauschen ihre Einheiten, nur in dieser Woche.</p></div>`;
     }
   }
-  if (garminActs(d).length) h += `<div class="garmin">${garminActs(d).map(a => `<div><span class="gdot"></span>${esc(actLine(a))}${a.name && GARMIN_TYPES[a.type] ? ` <span class="muted">· ${esc(a.name)}</span>` : ""}</div>`).join("")}</div>`;
   if (x.kind === "strength") {
     const W = WORKOUTS[x.w], sp = strengthPhase(d);
     h += `<div class="phasebox"><b>${esc(sp.label)}</b><span>${esc(sp.info)}</span></div>
@@ -672,7 +637,7 @@ function renderDay() {
     h += `<ul class="steps">${(x.steps||[]).map(s => `<li>${esc(s)}</li>`).join("")}</ul>`;
     if (x.note) h += `<p class="muted" style="font-size:13px;margin:8px 0 0">${esc(x.note)}</p>`;
   }
-  if (x.kind !== "rest") h += `<label class="field" style="margin-top:14px">Notiz<textarea id="note-${d}" data-note="1" placeholder="Wie lief's? Puls, Watt, Gefühl …">${esc(rec.note || "")}</textarea></label>`;
+  if (x.kind !== "rest") h += `<label class="field" style="margin-top:14px">Notiz<textarea id="note-${d}" data-note="1" placeholder="Wie lief's? Technik, Gefühl, Schmerzen …">${esc(rec.note || "")}</textarea></label>`;
   h += `</section>`;
   $view.innerHTML = h;
 
@@ -684,7 +649,7 @@ function renderDay() {
   const us = document.getElementById("unskip"); if (us) us.onclick = () => { setSkip(d, false); renderDay(); };
   $view.querySelectorAll("[data-swap]").forEach(b => b.onclick = () => { swapDays(d, b.dataset.swap); state.movePick = null; renderDay(); });
   const db_ = document.getElementById("doneBtn");
-  if (db_) db_.onclick = () => { const r = ensure(d); r.done = !isDone(d, x); persist("sessions/"+d, r, true); renderDay(); };
+  if (db_) db_.onclick = () => { const r = ensure(d); r.done = !isDone(d); persist("sessions/"+d, r, true); renderDay(); };
   $view.querySelectorAll("input[data-ex]").forEach(inp => inp.addEventListener("input", () => {
     const r = ensure(d), id = inp.dataset.ex, i = +inp.dataset.i;
     r.log = r.log || {}; r.log[id] = r.log[id] || [];
@@ -727,8 +692,8 @@ function renderWeek() {
   let rows = "";
   for (let i = 0; i < 7; i++) {
     const d = addDays(ws, i), x = sessionFor(d), r = state.sessions[d] || {}, hrs = durHours(x.dur);
-    const dn = isDone(d, x), gm = garminMatch(d, x), gmin = gm.reduce((t, a) => t + (a.min || 0), 0);
-    planned += hrs; if (x.kind !== "rest") total++; if (dn) { doneN++; doneH += gm.length && r.done !== true ? gmin / 60 : hrs; }
+    const dn = x.kind !== "rest" && isDone(d);
+    planned += hrs; if (x.kind !== "rest") total++; if (dn) { doneN++; doneH += hrs; }
     const flag = x.skipped ? `<span class="flag">ausgelassen</span>` : x.movedFrom ? `<span class="flag">von ${DAYS[parse(x.movedFrom).getDay()]}</span>` : "";
     const title = x.skipped ? `<s>${esc(x.orig.title)}</s>` : esc(x.title);
     const info = `<div><div class="dname">${DAYS[parse(d).getDay()]}</div><div class="ddate">${fmtShort(d)}</div></div>
@@ -796,12 +761,11 @@ function renderPlan() {
     <p class="muted" style="margin:0">Die Kraft aus dem Winter trägt durch Hyrox, das Radvolumen steigt bis zum Taper vor Heading East.</p>
   </section>
   <section class="card stack">
-    <div class="row between"><h2>Plan anpassen</h2>${Object.keys(state.custom.ex || {}).length + Object.keys(state.custom.workouts || {}).length + Object.keys(state.custom.sessions || {}).length ? `<span class="tag k-strength">angepasst</span>` : ""}</div>
-    <p class="muted" style="margin:0;font-size:13px">Übungen tauschen, Sätze und Wiederholungen ändern, Ausdauer-Einheiten umschreiben. Deine Einträge und Gewichtsverläufe bleiben erhalten.</p>
+    <div class="row between"><h2>Plan anpassen</h2>${Object.keys(state.custom.ex || {}).length + Object.keys(state.custom.workouts || {}).length ? `<span class="tag k-strength">angepasst</span>` : ""}</div>
+    <p class="muted" style="margin:0;font-size:13px">Übungen tauschen, Sätze und Wiederholungen ändern, Trainingstage verschieben. Deine Einträge und Gewichtsverläufe bleiben erhalten.</p>
     <div class="editlist">
       ${Object.entries(WORKOUTS).map(([id, w]) => `<button class="editrow" data-editw="${id}"><span><span class="tag k-strength">Kraft</span> ${esc(w.title)}</span><span class="muted">${w.ex.length} Übungen ›</span></button>`).join("")}
       <button class="editrow" data-editdays="1"><span><span class="tag k-rest">Woche</span> Trainingstage verschieben</span><span class="muted">${Object.keys(state.custom.days || {}).length ? "angepasst " : ""}›</span></button>
-      <button class="editrow" data-edits="list"><span><span class="tag k-bike">Ausdauer</span> Rad-, Lauf- und Hyrox-Einheiten</span><span class="muted">›</span></button>
     </div>
   </section>
   <section class="card">
@@ -842,7 +806,6 @@ function renderPlan() {
       <label class="field">Ende Block 1<input type="date" id="set-block1End" value="${s.block1End}"></label>
       <label class="field">Hyrox Madrid<input type="date" id="set-hyrox" value="${s.hyrox}"></label>
       <label class="field">Heading East Start<input type="date" id="set-event" value="${s.event}"></label>
-      <label class="field">FTP (Watt)<input type="number" inputmode="numeric" id="set-ftp" value="${s.ftp ?? ""}" placeholder="nach dem FTP-Test"></label>
     </div>
   </section>
   <section class="card stack" id="syncCard">
@@ -857,7 +820,7 @@ function renderPlan() {
         : `<p style="margin:0">${Sync.info().status === "needpass" ? "Der Sync-Speicher ist verschlüsselt. Gib das Passwort ein, das du auf dem ersten Gerät gewählt hast." : "Mit einem Passwort liegen deine Daten bei GitHub nur noch verschlüsselt. Ohne Passwort kann sie jeder lesen, der die Adresse des Speichers kennt."}</p>
           <label class="field">Passwort, mindestens 12 Zeichen<input type="password" id="encPass" autocomplete="off"></label>
           <div class="row"><button class="btn" id="encOn">${Sync.info().status === "needpass" ? "Entsperren" : "Verschlüsselung einschalten"}</button></div>
-          <p class="muted" style="margin:0;font-size:13px">Merke dir das Passwort gut, es lässt sich nicht zurücksetzen. Deine Daten auf diesem Gerät bleiben auch ohne Passwort lesbar. Der Garmin-Abgleich am Mac braucht dasselbe Passwort.</p>`}
+          <p class="muted" style="margin:0;font-size:13px">Merke dir das Passwort gut, es lässt sich nicht zurücksetzen. Deine Daten auf diesem Gerät bleiben auch ohne Passwort lesbar.</p>`}
         <p id="encMsg" class="muted" style="margin:0;font-size:13px" aria-live="polite"></p>
       </div>`
     : `
@@ -882,7 +845,6 @@ function renderPlan() {
   </section>`;
   $view.querySelectorAll("[data-editw]").forEach(b => b.onclick = () => { state.edit = {type:"w", id:b.dataset.editw}; setTab("edit"); });
   $view.querySelectorAll("[data-editdays]").forEach(b => b.onclick = () => { state.edit = {type:"days", block:blockOf(TODAY) || "b1"}; setTab("edit"); });
-  $view.querySelectorAll("[data-edits]").forEach(b => b.onclick = () => { state.edit = {type:"slots"}; setTab("edit"); });
   const conn = document.getElementById("syncConnect");
   if (conn) conn.onclick = async () => {
     const t = document.getElementById("syncToken").value.trim(), msg = document.getElementById("syncMsg");
@@ -907,7 +869,7 @@ function renderPlan() {
   const off = document.getElementById("syncOff");
   if (off) off.onclick = () => { Sync.disconnect(); render(); document.getElementById("syncMsg").textContent = "Abgleich auf diesem Gerät ausgeschaltet. Deine Daten bleiben hier und im Gist erhalten."; };
   document.getElementById("exportBtn").onclick = () => {
-    const blob = new Blob([JSON.stringify({app:"trainingsplan", version:1, exported:new Date().toISOString(), settings:state.settings, sessions:state.sessions, weights:state.weights, custom:state.custom, garmin:state.garmin}, null, 1)], {type:"application/json"});
+    const blob = new Blob([JSON.stringify({app:"trainingsplan", version:1, exported:new Date().toISOString(), settings:state.settings, sessions:state.sessions, weights:state.weights, custom:state.custom}, null, 1)], {type:"application/json"});
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `trainingsplan-backup-${TODAY}.json`;
     document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
     document.getElementById("backupMsg").textContent = "Backup erstellt.";
@@ -925,7 +887,7 @@ function renderPlan() {
       document.getElementById("backupMsg").textContent = `Backup vom ${fmtShort((j.exported || TODAY).slice(0,10))} geladen: ${Object.keys(state.sessions).length} Trainingstage, ${Object.keys(state.weights).length} Gewichtseinträge.`;
     }).catch(() => { msg.textContent = "Diese Datei ist kein Backup dieser App. Wähle die Datei „trainingsplan-backup-….json“."; });
   });
-  ["start","block1End","hyrox","event","ftp"].forEach(k => {
+  ["start","block1End","hyrox","event"].forEach(k => {
     const el = document.getElementById("set-"+k);
     el.addEventListener("change", () => {
       const v = el.value; if (k !== "ftp" && !v) return;
@@ -996,7 +958,6 @@ function renderProgress() {
 
 // ---------- plan editor ----------
 const UNITS = [["", "Wdh."], ["s", "Sekunden"], ["m", "Meter"], ["Schritte", "Schritte"]];
-const SLOT_GROUPS = {b1:"Block 1 · Nov–Feb", "b1f":"Block 1 · Februar", b2:"Block 2 · März", b3r:"Block 3 · Woche nach Hyrox", b3:"Block 3 · Spitzenwochen", b3t:"Block 3 · Taper"};
 const WD_NAMES = ["Sonntag","Montag","Dienstag","Mittwoch","Donnerstag","Freitag","Samstag"];
 function cust() { const c = state.custom; c.ex = c.ex || {}; c.workouts = c.workouts || {}; c.sessions = c.sessions || {}; c.days = c.days || {}; return c; }
 // stores only the fields you changed, so later updates of the base plan still reach everything else
@@ -1009,24 +970,9 @@ function saveEx(id, patch) { const c = cust(); c.ex[id] = {...(c.ex[id] || {}), 
 const backBtn = label => `<button class="today-link" id="editBack" style="align-self:flex-start;font-size:14px">‹ ${label}</button>`;
 
 function renderEdit() {
-  const ed = state.edit || {type:"slots"};
+  const ed = state.edit || {type:"days"};
   if (ed.type === "w") return renderEditWorkout(ed.id);
-  if (ed.type === "s") return renderEditSlot(ed.key);
-  if (ed.type === "days") return renderEditDays(ed.block);
-  // list of endurance slots
-  const slots = enduranceSlots();
-  let h = backBtn("Zurück zum Plan") + `<p class="muted" style="margin:0">Jede Zeile ist ein fester Platz im Wochenplan. Deine Version gilt für alle Wochen dieses Abschnitts.</p>`;
-  let group = "";
-  slots.forEach(sl => {
-    const g = sl.key === "b1-0f" ? "b1f" : sl.key.split("-")[0];
-    if (g !== group) { if (group) h += `</div>`; group = g; h += `<h3 style="margin-top:6px">${SLOT_GROUPS[g]}</h3><div class="editlist">`; }
-    const o = cust().sessions[sl.key], x = o ? {...sl.base, ...o} : sl.base;
-    h += `<button class="editrow" data-slot="${sl.key}"><span style="min-width:0"><span class="muted" style="display:inline-block;width:34px">${DAYS[parseInt(sl.key.split("-")[1])]}</span> <span class="tag k-${x.kind}">${kindLabel[x.kind]}</span> ${esc(x.title)}${o ? ` <span class="tag k-strength">angepasst</span>` : ""}</span><span class="muted">›</span></button>`;
-  });
-  if (group) h += `</div>`;
-  $view.innerHTML = h;
-  document.getElementById("editBack").onclick = () => setTab("plan");
-  $view.querySelectorAll("[data-slot]").forEach(b => b.onclick = () => { state.edit = {type:"s", key:b.dataset.slot}; render(); window.scrollTo(0,0); });
+  return renderEditDays(ed.block || blockOf(TODAY) || "b1");
 }
 
 // a normal week of a block, to label the sessions you can place
@@ -1040,7 +986,7 @@ function blockWeek(b) {
     const d = addDays(mon, i), wd = parse(d).getDay(), x = sessionBase(d);
     let label = x.kind === "strength" ? (b === "b1" ? WORKOUTS[x.w].title : "Kraft (A, B, C im Wechsel)") : x.title;
     if (b === "b1" && wd === 0) label = "Lauf locker (ab Februar: Hyrox-Stationen)";
-    out[wd] = {kind: x.kind, label, dur: x.dur};
+    out[wd] = {kind: x.kind, label, dur: x.kind === "strength" ? strengthOnly(x).dur : x.dur};
   }
   return out;
 }
@@ -1048,71 +994,41 @@ function renderEditDays(b) {
   const c = cust(); c.days = c.days || {};
   const week = blockWeek(b), map = c.days[b] || {}, order = [1,2,3,4,5,6,0];
   const cur = wd => map[wd] === undefined ? wd : map[wd];
-  const kindOf = v => v === "rest" ? "rest" : week[v].kind;
+  const kindOf = v => v === "rest" || week[v].kind !== "strength" ? "rest" : "strength";
   // checks
   const warn = [];
   const used = order.map(cur).filter(v => v !== "rest");
-  order.forEach(v => { if (week[v].kind !== "rest" && !used.includes(v)) warn.push(`„${week[v].label}“ kommt in der Woche nicht mehr vor.`); });
+  order.forEach(v => { if (week[v].kind === "strength" && !used.includes(v)) warn.push(`„${week[v].label}“ kommt in der Woche nicht mehr vor.`); });
   order.forEach(v => { const n = used.filter(u => u === v).length; if (n > 1) warn.push(`„${week[v].label}“ steht ${n}× in der Woche.`); });
   for (let i = 0; i < 7; i++) { const a = order[i], z = order[(i + 1) % 7]; if (kindOf(cur(a)) === "strength" && kindOf(cur(z)) === "strength") warn.push(`Kraft am ${WD_NAMES[a]} und ${WD_NAMES[z]}: Zwischen zwei Krafteinheiten sollte mindestens ein Tag liegen.`); }
-  if (!order.some(wd => kindOf(cur(wd)) === "rest") && b !== "b1") warn.push("Kein kompletter Ruhetag in der Woche.");
-  if (b === "b1" && !order.some(wd => kindOf(cur(wd)) === "rest" || (cur(wd) === 0))) warn.push("Kein Ruhetag in der Woche. Der Sonntag (Lauf oder frei) ist als Ruhetag gedacht.");
   $view.innerHTML = backBtn("Zurück zum Plan") + `
   <div class="seg" role="tablist">${Object.entries(BLOCKS).map(([k, l]) => `<button role="tab" data-blk="${k}" aria-selected="${k === b}">${l.split(" · ")[0]}</button>`).join("")}</div>
   <section class="card stack">
-    <div><div class="eyebrow">${BLOCKS[b]}</div><h2 style="margin-top:4px">Welche Einheit an welchem Tag?</h2></div>
-    <p class="muted" style="margin:0;font-size:13px">Gilt für jede Woche dieses Blocks. Steigerungen, Entlastungswochen und der Wechsel von A, B und C laufen weiter mit. Hyrox und der Start von Heading East bleiben auf ihrem Datum.</p>
+    <div><div class="eyebrow">${BLOCKS[b]}</div><h2 style="margin-top:4px">Welche Krafteinheit an welchem Tag?</h2></div>
+    <p class="muted" style="margin:0;font-size:13px">Gilt für jede Woche dieses Blocks. Steigerungen, Entlastungswochen und der Wechsel von A, B und C laufen weiter mit.</p>
     <div class="daygrid">${order.map(wd => `
       <label class="dayrow"><span class="dname">${DAYS[wd]}</span>
-        <select data-day="${wd}">${order.filter(v => week[v].kind !== "rest").map(v => `<option value="${v}"${String(cur(wd)) === String(v) ? " selected" : ""}>${esc(week[v].label)}${week[v].dur ? " · " + esc(week[v].dur) : ""}</option>`).join("")}
-          <option value="rest"${kindOf(cur(wd)) === "rest" ? " selected" : ""}>Ruhetag</option></select></label>`).join("")}
+        <select data-day="${wd}">${order.filter(v => week[v].kind === "strength").map(v => `<option value="${v}"${String(cur(wd)) === String(v) ? " selected" : ""}>${esc(week[v].label)}${week[v].dur ? " · " + esc(week[v].dur) : ""}</option>`).join("")}
+          <option value="rest"${kindOf(cur(wd)) === "rest" ? " selected" : ""}>Kein Krafttraining</option></select></label>`).join("")}
     </div>
     ${warn.length ? `<div class="notice">${warn.map(esc).join("<br>")}</div>` : `<p class="muted" style="margin:0;font-size:13px">Jede Einheit kommt genau einmal vor.</p>`}
     <div class="row" style="flex-wrap:wrap">${c.days[b] ? `<button class="btn ghost" id="days-reset">Originale Tage wiederherstellen</button>` : ""}</div>
     <p id="days-msg" class="muted" style="margin:0;font-size:13px" aria-live="polite"></p>
   </section>
-  <p class="muted" style="font-size:13px;margin:0">Aus dem Kraftplan: Beintage nicht direkt vor eine harte Lauf- oder Radeinheit legen. Ideal ist Kraft am selben Tag wie eine lockere Ausdauereinheit, Kraft zuerst oder mindestens 6 Stunden Abstand.</p>`;
+  <p class="muted" style="font-size:13px;margin:0">Zwischen zwei Krafteinheiten sollte mindestens ein freier Tag liegen.</p>`;
   document.getElementById("editBack").onclick = () => setTab("plan");
   $view.querySelectorAll("[data-blk]").forEach(t => t.onclick = () => { state.edit = {type:"days", block:t.dataset.blk}; render(); });
   $view.querySelectorAll("[data-day]").forEach(sel => sel.addEventListener("change", () => {
-    const wd = Number(sel.dataset.day), v = sel.value === "rest" ? (week[wd].kind === "rest" ? wd : "rest") : Number(sel.value);
+    const wd = Number(sel.dataset.day), v = sel.value === "rest" ? (week[wd].kind !== "strength" ? wd : "rest") : Number(sel.value);
     const m = {...(c.days[b] || {})}; m[wd] = v;
     // drop entries that point to their own day; no entries left = original layout
     Object.keys(m).forEach(k => { if (String(m[k]) === String(k)) delete m[k]; });
     if (Object.keys(m).length) c.days[b] = m; else delete c.days[b];
     persist("custom/main"); renderEditDays(b);
-    document.getElementById("days-msg").textContent = `${WD_NAMES[wd]}: ${kindOf(v) === "rest" ? "Ruhetag" : week[v].label}. Gespeichert.`;
+    document.getElementById("days-msg").textContent = `${WD_NAMES[wd]}: ${kindOf(v) === "rest" ? "kein Krafttraining" : week[v].label}. Gespeichert.`;
   }));
   const rs = document.getElementById("days-reset");
   if (rs) rs.onclick = () => { delete c.days[b]; persist("custom/main"); renderEditDays(b); document.getElementById("days-msg").textContent = "Originale Tage wiederhergestellt."; };
-}
-
-function renderEditSlot(key) {
-  const sl = enduranceSlots().find(s => s.key === key); if (!sl) { state.edit = {type:"slots"}; return render(); }
-  const o = cust().sessions[key], x = o ? {...sl.base, ...o, steps: o.steps || sl.base.steps} : sl.base;
-  const g = key === "b1-0f" ? "b1f" : key.split("-")[0];
-  $view.innerHTML = backBtn("Alle Ausdauer-Einheiten") + `
-  <section class="card stack">
-    <div><div class="eyebrow">${SLOT_GROUPS[g]} · ${WD_NAMES[parseInt(key.split("-")[1])]}</div><h2 style="margin-top:4px">${esc(x.title)}</h2></div>
-    <label class="field">Art<select id="sl-kind">${["bike","run","hyrox","rest"].map(k => `<option value="${k}"${x.kind === k ? " selected" : ""}>${kindLabel[k]}</option>`).join("")}</select></label>
-    <label class="field">Titel<input id="sl-title" value="${esc(x.title)}"></label>
-    <label class="field">Dauer<input id="sl-dur" value="${esc(x.dur || "")}" placeholder="z. B. 90 min oder 2–3 h"></label>
-    <label class="field">Inhalt, eine Zeile pro Punkt<textarea id="sl-steps" rows="5">${esc((x.steps || []).join("\n"))}</textarea></label>
-    <p class="muted" style="margin:0;font-size:13px">Die Dauer zählt in die Wochenstunden, wenn sie als „90 min“ oder „2,5 h“ geschrieben ist.${!o && /FTP/.test((sl.base.steps || []).join(" ")) ? " Hinweis: Im Standard rechnet die App Watt aus deinem FTP. In deiner eigenen Version steht der Text so, wie du ihn schreibst." : ""}</p>
-    <div class="row" style="flex-wrap:wrap"><button class="btn" id="sl-save">Speichern</button>${o ? `<button class="btn ghost" id="sl-reset">Standard wiederherstellen</button>` : ""}</div>
-    <p id="sl-msg" class="muted" style="margin:0;font-size:13px" aria-live="polite"></p>
-  </section>
-  ${o ? `<section class="card"><div class="eyebrow">Standard aus dem Plan</div><p style="margin:6px 0 0"><b>${esc(sl.base.title)}</b> · ${esc(sl.base.dur || "")}</p><ul class="steps">${(sl.base.steps || []).map(t => `<li>${esc(t)}</li>`).join("")}</ul></section>` : ""}`;
-  document.getElementById("editBack").onclick = () => { state.edit = {type:"slots"}; render(); };
-  document.getElementById("sl-save").onclick = () => {
-    const title = document.getElementById("sl-title").value.trim();
-    if (!title) { document.getElementById("sl-msg").textContent = "Gib der Einheit einen Titel."; return; }
-    cust().sessions[key] = {kind: document.getElementById("sl-kind").value, title, dur: document.getElementById("sl-dur").value.trim(),
-      steps: document.getElementById("sl-steps").value.split("\n").map(t => t.trim()).filter(Boolean)};
-    persist("custom/main"); renderEditSlot(key); document.getElementById("sl-msg").textContent = "Gespeichert. Gilt ab sofort für alle Wochen dieses Abschnitts.";
-  };
-  const rs = document.getElementById("sl-reset");
-  if (rs) rs.onclick = () => { delete cust().sessions[key]; persist("custom/main"); renderEditSlot(key); document.getElementById("sl-msg").textContent = "Standard wiederhergestellt."; };
 }
 
 function renderEditWorkout(id) {
