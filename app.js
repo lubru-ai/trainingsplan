@@ -182,7 +182,8 @@ function srcOf(date) {
   const r = state.sessions[date] || {};
   return r.src && r.src !== date && mondayOf(r.src) === mondayOf(date) && !fixedDate(r.src) && !fixedDate(date) ? r.src : date;
 }
-function sessionCore(date) {
+function sessionCore(date) { return runcember(date, coreRaw(date)); }
+function coreRaw(date) {
   const src = srcOf(date);
   let x = arrangedBase(src);
   if (src !== date) x = {...x, movedFrom: src};
@@ -190,9 +191,42 @@ function sessionCore(date) {
   if (!o) return x;
   return {...x, ...o, steps: o.steps && o.steps.length ? o.steps : x.steps, note: o.steps ? "" : x.note, edited: true};
 }
+// ---------- Runcember 2026 (only 10.–27. Dezember) ----------
+// Tag n im Dezember = n km Lauf (bis 24.12.). Ab 10.12. werden Krafteinheiten zu Oberkörper, Entlastung oder Mobility,
+// 25.–27.12. ist Regeneration. Vor und nach diesem Zeitraum gilt der normale Plan.
+const RC = {from:"2026-12-10", end:"2026-12-24", regenEnd:"2026-12-27"};
+const inRunc = d => d >= RC.from && d <= RC.regenEnd;
+const rcKm = d => d >= RC.from && d <= RC.end ? parse(d).getDate() : 0;
+const RC_SESSIONS = {
+  U: {kind:"strength", title:"Runcember · Oberkörper", min:40, ex:["incline","pull","ohp","face"], intensity:"RPE 6–7, keine Beinarbeit"},
+  D: {kind:"strength", title:"Runcember · Entlastung", min:30, ex:["goblet","renegade","suitcase","plank"], intensity:"RPE 5–6, leichte Gewichte"},
+  M: {kind:"mob", title:"Runcember · Mobility", min:30, steps:[
+    "5 min Faszienrolle: Waden, Oberschenkel vorne und hinten, Gesäß",
+    "90/90 Hüftwechsel, 2 × 8 pro Seite",
+    "Couch Stretch, 2 × 60 s pro Seite",
+    "Wadendehnung an der Wand, 2 × 45 s pro Seite (gestrecktes und gebeugtes Knie)",
+    "Brustwirbelsäulen-Rotation im Vierfüßlerstand, 2 × 8 pro Seite",
+    "Kettlebell Halo leicht, 2 × 6 pro Richtung",
+    "Glute Bridge 2 × 12, Dead Bug 2 × 8 pro Seite"]},
+};
+const RC_ORDER = ["U", "D", "U", "M", "U", "M"];
+function runcember(date, x) {
+  if (!inRunc(date)) return x;
+  const keep = {movedFrom: x.movedFrom, runc: true};
+  if (date > RC.end) return {...keep, kind:"rest", title:"Regeneration nach Runcember", dur:"", steps:["Kein Lauf und kein Krafttraining.", "Spazieren gehen, viel schlafen, gut essen."]};
+  const km = rcKm(date);
+  if (x.kind !== "strength") return {...keep, kind:"rest", tagKind:"run", title:`Runcember · Tag ${km}`, dur:`${km} km`, steps:[`Heute ${km} km laufen, ruhiges Tempo.`, "Kein Krafttraining."]};
+  let n = 0;
+  for (let d = RC.from; d < date; d = addDays(d, 1)) if (coreRaw(d).kind === "strength" && !(state.sessions[d] || {}).skip) n++;
+  const S = RC_SESSIONS[RC_ORDER[n % RC_ORDER.length]];
+  return {...keep, ...S, ex: S.ex && S.ex.filter(id => EX[id]), dur:`${S.min} min + ${km} km Lauf`,
+    taper:`Runcember Tag ${km}: heute zusätzlich ${km} km laufen. Am besten erst laufen, dann diese Einheit, oder mit einigen Stunden Abstand.`};
+}
+
 // the app shows strength only: every other day of the plan is a free day
 const FREE = {kind:"rest", title:"Kein Krafttraining", dur:"", steps:["Heute steht keine Krafteinheit an."]};
 function strengthOnly(x) {
+  if (x.runc) return x;
   if (x.kind !== "strength") return {...FREE, movedFrom: x.movedFrom};
   const W = WORKOUTS[x.w], y = {...x};
   if (!y.light) y.dur = `${W.min} min`;
@@ -203,7 +237,7 @@ function strengthOnly(x) {
 function sessionFor(date) {
   if ((state.sessions[date] || {}).skip) {
     const orig = strengthOnly(sessionCore(date));
-    if (orig.kind === "strength") return {kind:"rest", title:"Ausgelassen", dur:"", steps:[`${orig.title} fällt in dieser Woche aus.`], skipped:true, orig};
+    if (orig.kind === "strength" || orig.kind === "mob") return {kind:"rest", title:"Ausgelassen", dur:"", steps:[`${orig.title} fällt in dieser Woche aus.`], skipped:true, orig};
     return orig;
   }
   return strengthOnly(sessionCore(date));
@@ -245,6 +279,7 @@ function history(id) {
 }
 // where in the strength block a date sits
 function strengthPhase(date) {
+  if (inRunc(date)) return {kind:"runc", label:"Runcember", info:"Laufen hat Vorrang: Kraft nur locker, kein Satz bis an die Grenze, keine schwere Beinarbeit."};
   if (phaseOf(date).id !== "b1") return {kind:"maint", label:"Erhaltung (März/April)",
     info:"Kraft halten: Hauptübung 3 schwere Sätze bei RPE 7–8, Zusatzübungen 2 Sätze, Kettlebell unverändert."};
   const w = block1Week(date);
@@ -261,7 +296,7 @@ function strengthPhase(date) {
 function prescription(id, date) {
   const e = EX[id] || {}, sp = strengthPhase(date), role = e.role || "acc";
   const vol = {sets: e.sets, lo: e.lo, hi: e.hi}, str = e.str || vol;
-  if (sp.kind === "vol") return vol;
+  if (sp.kind === "vol" || sp.kind === "runc") return vol;
   if (sp.kind === "str") return str;
   if (role === "steady") return vol;
   if (sp.kind === "deload") return {sets: 2, lo: vol.lo, hi: vol.hi};
@@ -293,13 +328,14 @@ function suggestion(id, date) {
   if (e.bodyweight) return {kg:null, text:""};
   if (e.fixed != null) return {kg:e.fixed, text:`Immer ${num(e.fixed)} kg, schwerer geht es nicht. Fortschritt über saubere Haltung und ruhiges Tempo.`};
   // working sessions only: deload weeks and the light accessory work of test weeks do not count
-  const work = history(id).filter(x => x.date < date).filter(x => { const k = strengthPhase(x.date).kind; return k !== "deload" && !(k === "test" && (EX[x.eid] || {}).role !== "main"); });
+  const work = history(id).filter(x => x.date < date).filter(x => { const k = strengthPhase(x.date).kind; return k !== "deload" && k !== "runc" && !(k === "test" && (EX[x.eid] || {}).role !== "main"); });
   if (!work.length) {
     const base = EX[exKey(id)];
     if (base.start != null) return {kg:base.start, text:`Startgewicht ${num(base.start)} kg${e.role === "main" ? " (inkl. 20-kg-Stange)" : ""}`};
     return {kg:null, text:"Erstes Mal: ein Gewicht wählen, bei dem 2–3 Wiederholungen im Tank bleiben"};
   }
   const last = work[work.length - 1], top = topKg(last), lk = strengthPhase(last.date).kind;
+  if (sp.kind === "runc") { const kg = e.role === "steady" ? top : roundKg(top * 0.9, e); return {kg, text:`Runcember: locker, ca. ${num(kg)} kg (zuletzt ${num(top)} kg)`}; }
   if (sp.kind === "deload" && e.role !== "steady") { const kg = roundKg(top * 0.8, e); return {kg, text:`Entlastung: ca. 80 % von ${num(top)} kg`}; }
   if (sp.kind === "test" && e.role === "main") return {kg:top, text:`8er-Test: nach den Aufwärmsätzen so weit steigern, dass 8 saubere Wdh. bei RPE 9 gehen. Zuletzt ${num(top)} kg.`};
   if (sp.kind === "maint" && lk !== "maint") { const kg = lk === "test" ? roundKg(top * 0.9, e) : top; return {kg, text:`Erhaltung: mit ${num(kg)} kg weitermachen, RPE höchstens 8`}; }
@@ -556,7 +592,8 @@ const Sync = (() => {
 // ---------- rendering ----------
 const $view = document.getElementById("view");
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const kindLabel = {strength:"Kraft", bike:"Rad", run:"Lauf", hyrox:"Hyrox", rest:"Ruhe"};
+const kindLabel = {strength:"Kraft", bike:"Rad", run:"Lauf", hyrox:"Hyrox", rest:"Ruhe", mob:"Mobility"};
+const tagOf = (x, attr = "") => { const k = x.tagKind || x.kind; return `<span class="tag k-${k}"${attr}>${kindLabel[k]}</span>`; };
 const num = v => String(v).replace(".", ",");
 
 function header() {
@@ -583,7 +620,7 @@ function renderDay() {
   if (x.deload) h += `<div class="notice">Entlastungswoche: Kraft nach Entlastungsschema.</div>`;
   if (x.taper) h += `<div class="notice">${esc(x.taper)}</div>`;
   h += `<section class="card"><div class="session-head"><div>
-      <span class="tag k-${x.kind}">${kindLabel[x.kind]}</span>
+      ${tagOf(x)}
       <h2 style="margin-top:6px">${esc(x.title)}</h2>
       <div class="meta">${[x.dur, x.intensity].filter(Boolean).map(esc).join(" · ")}</div></div>
       ${x.kind !== "rest" ? `<button class="donebtn" id="doneBtn" aria-pressed="${done}">${done ? "✓ Erledigt" : "Erledigt"}</button>` : ""}
@@ -600,12 +637,12 @@ function renderDay() {
       const ws = mondayOf(d);
       h += `<div class="picker"><div class="eyebrow">${x.kind === "rest" ? "Welche Einheit soll an diesen Tag?" : "Tauschen mit"}</div>${[0,1,2,3,4,5,6].map(i => addDays(ws, i)).filter(o => o !== d && !fixedDate(o)).map(o => {
         const y = sessionFor(o);
-        return `<button class="pick" data-swap="${o}"><span class="pd">${DAYS[parse(o).getDay()]}</span><span class="pt"><span class="tag k-${y.kind}">${kindLabel[y.kind]}</span> ${esc(y.title)}</span></button>`;
+        return `<button class="pick" data-swap="${o}"><span class="pd">${DAYS[parse(o).getDay()]}</span><span class="pt">${tagOf(y)} ${esc(y.title)}</span></button>`;
       }).join("")}<p class="muted" style="margin:6px 0 0;font-size:12.5px">Die beiden Tage tauschen ihre Einheiten, nur in dieser Woche.</p></div>`;
     }
   }
   if (x.kind === "strength") {
-    const W = WORKOUTS[x.w], sp = strengthPhase(d);
+    const W = x.ex ? x : WORKOUTS[x.w], sp = strengthPhase(d);
     h += `<div class="phasebox"><b>${esc(sp.label)}</b><span>${esc(sp.info)}</span></div>
       <details class="warm"><summary>Aufwärmen, 6–8 min</summary><ol class="steps">${WARMUP.map(t => `<li>${esc(t)}</li>`).join("")}</ol></details>`;
     h += `<div style="margin-top:14px">`;
@@ -698,7 +735,7 @@ function renderWeek() {
     const flag = x.skipped ? `<span class="flag">ausgelassen</span>` : x.movedFrom ? `<span class="flag">von ${DAYS[parse(x.movedFrom).getDay()]}</span>` : "";
     const title = x.skipped ? `<s>${esc(x.orig.title)}</s>` : esc(x.title);
     const info = `<div><div class="dname">${DAYS[parse(d).getDay()]}</div><div class="ddate">${fmtShort(d)}</div></div>
-      <div style="min-width:0"><div class="wt">${title} ${flag}</div><div class="wd"><span class="tag k-${x.kind}" style="margin-right:6px">${kindLabel[x.kind]}</span>${esc(x.dur || "")}</div></div>`;
+      <div style="min-width:0"><div class="wt">${title} ${flag}</div><div class="wd">${tagOf(x, ' style="margin-right:6px"')}${esc(x.dur || "")}</div></div>`;
     if (edit) {
       const locked = fixedDate(d);
       rows += `<div class="wday editing${d === TODAY ? " is-today" : ""}">${info}
