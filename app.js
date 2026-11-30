@@ -10,7 +10,7 @@ const EX_BASE = {
   squat:    {name:"Kniebeuge (Back Squat)", role:"main", sets:3, lo:8, hi:8, str:{sets:4, lo:5, hi:5}, inc:5, start:40, pause:"2,5–3 min"},
   pull:     {name:"Klimmzüge", role:"acc", sets:3, lo:5, hi:8, str:{sets:4, lo:4, hi:6}, bodyweight:true, pause:"Supersatz", tip:"Bei Bedarf mit Band oder Maschine. Erst Wiederholungen steigern, dann Zusatzgewicht."},
   bss:      {name:"Bulgarian Split Squat (Kurzhanteln)", role:"acc", sets:3, lo:8, hi:8, str:{sets:3, lo:6, hi:6}, per:"pro Bein", inc:2, pause:"90 s"},
-  suitcase: {name:"Kettlebell Suitcase Carry", role:"steady", sets:3, lo:30, hi:30, unit:"m", per:"pro Seite", inc:4, pause:"60 s", tip:"Kettlebell einseitig, Schultern und Hüfte bleiben waagerecht. Direkter Transfer zum Farmers Carry."},
+  suitcase: {name:"Kettlebell Suitcase Carry", role:"steady", sets:3, lo:30, hi:30, unit:"m", per:"pro Seite", inc:4, fixed:48, pause:"60 s", tip:"Kettlebell einseitig, Schultern und Hüfte bleiben waagerecht. Direkter Transfer zum Farmers Carry."},
   bench:    {name:"Bankdrücken (Langhantel)", role:"main", sets:3, lo:8, hi:8, str:{sets:4, lo:5, hi:5}, inc:2.5, start:40, pause:"2,5 min"},
   bbrow:    {name:"Langhantelrudern vorgebeugt", role:"acc", sets:3, lo:8, hi:8, str:{sets:4, lo:6, hi:6}, inc:2.5, pause:"Supersatz"},
   dbpress:  {name:"Schulterdrücken stehend (Kurzhanteln)", role:"acc", sets:3, lo:8, hi:8, str:{sets:3, lo:6, hi:6}, inc:2, pause:"90 s"},
@@ -291,6 +291,7 @@ function reached(h) { const p = prescription(h.eid, h.date); return h.sets.lengt
 function suggestion(id, date) {
   const e = EX[id], sp = strengthPhase(date);
   if (e.bodyweight) return {kg:null, text:""};
+  if (e.fixed != null) return {kg:e.fixed, text:`Immer ${num(e.fixed)} kg, schwerer geht es nicht. Fortschritt über saubere Haltung und ruhiges Tempo.`};
   // working sessions only: deload weeks and the light accessory work of test weeks do not count
   const work = history(id).filter(x => x.date < date).filter(x => { const k = strengthPhase(x.date).kind; return k !== "deload" && !(k === "test" && (EX[x.eid] || {}).role !== "main"); });
   if (!work.length) {
