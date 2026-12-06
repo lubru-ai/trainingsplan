@@ -191,6 +191,31 @@ function coreRaw(date) {
   if (!o) return x;
   return {...x, ...o, steps: o.steps && o.steps.length ? o.steps : x.steps, note: o.steps ? "" : x.note, edited: true};
 }
+// ---------- Hüfte/Core: eigenes Zusatz-Workout, 3 × pro Woche, A und B im Wechsel ----------
+// gegen das Absacken des Beckens beim Laufen. Abgehakt wird in sessions[date].core = {done, ex:{id:true}}
+const CORE = {start:"2026-12-07", days:[2, 4, 6]};   // Di, Do, Sa
+const CORE_EX = {
+  cph:   {name:"Copenhagen Plank (Knie auf Sofa oder Stuhl)", dose:"3 × 15–30 s pro Seite", tip:"Hüfte gestreckt, Körper bildet eine Linie. Später mit dem Fuß statt dem Knie aufliegen."},
+  slab:  {name:"Seitliches Beinheben in Seitlage", dose:"3 × 12–15 pro Seite", tip:"Fußspitze leicht nach unten, die Ferse führt. Oben 2 s halten, langsam ablassen."},
+  hike:  {name:"Becken heben auf der Treppenstufe (Hip Hike)", dose:"3 × 12 pro Seite", tip:"Auf einem Bein seitlich an der Stufe stehen, freie Beckenseite absenken und aktiv hochziehen. Knie bleibt gestreckt."},
+  slgb:  {name:"Einbeinige Glute Bridge", dose:"3 × 10 pro Seite", tip:"Becken bleibt waagerecht, keine Seite sackt ab. Oben 2 s halten."},
+  dbug:  {name:"Dead Bug", dose:"3 × 8 pro Seite", tip:"Lendenwirbelsäule bleibt am Boden, beim Strecken ausatmen."},
+  spab:  {name:"Seitstütz mit Beinheben", dose:"3 × 8–10 pro Seite", tip:"Becken nicht nach hinten kippen, oberes Bein leicht hinter den Körper führen."},
+  slrdl: {name:"Einbeiniges Kreuzheben (ohne Gewicht oder Kettlebell)", dose:"3 × 8 pro Seite", tip:"Hüfte zeigt zum Boden, nicht aufdrehen. Knie leicht gebeugt."},
+  stepd: {name:"Seitliches Abwärtssteigen von der Stufe", dose:"3 × 8 pro Seite", tip:"Ferse des freien Beins langsam zum Boden tippen. Knie bleibt über dem Fuß, Becken waagerecht."},
+  bdog:  {name:"Bird Dog", dose:"3 × 8 pro Seite, 3 s halten", tip:"Becken bleibt ruhig, als stünde ein Glas Wasser auf dem Rücken."},
+  smarch:{name:"Marschieren mit Kettlebell in einer Hand", dose:"3 × 20 Schritte pro Seite", tip:"Knie langsam auf Hüfthöhe heben, Schultern und Becken bleiben gerade."},
+};
+const CORE_W = {A:["cph","slab","hike","slgb","dbug"], B:["spab","slrdl","stepd","bdog","smarch"]};
+function coreFor(d) {
+  if (d < CORE.start || !CORE.days.includes(parse(d).getDay())) return null;
+  let n = 0;
+  for (let x = CORE.start; x < d; x = addDays(x, 1)) if (CORE.days.includes(parse(x).getDay())) n++;
+  const w = n % 2 ? "B" : "A";
+  return {w, title:`Hüfte/Core ${w}`, ex: CORE_W[w]};
+}
+const coreDone = d => { const c = (state.sessions[d] || {}).core || {}, cw = coreFor(d); return c.done === true || (!!cw && cw.ex.every(id => (c.ex || {})[id])); };
+
 // ---------- Runcember 2026 (only 10.–27. Dezember) ----------
 // Tag n im Dezember = n km Lauf (bis 24.12.). Ab 10.12. werden Krafteinheiten zu Oberkörper, Entlastung oder Mobility,
 // 25.–27.12. ist Regeneration. Vor und nach diesem Zeitraum gilt der normale Plan.
@@ -374,6 +399,11 @@ function cleanData(j) {
     put(o, "note", vStr(r.note, 2000));
     if (typeof r.src === "string" && RE_DATE.test(r.src)) o.src = r.src;
     if (r.skip === true) o.skip = true;
+    if (isObj(r.core)) {
+      const c = {}; if (typeof r.core.done === "boolean") c.done = r.core.done;
+      if (isObj(r.core.ex)) { c.ex = {}; for (const [k, v] of Object.entries(r.core.ex)) if (RE_ID.test(k) && v === true) c.ex[k] = true; }
+      o.core = c;
+    }
     if (isObj(r.log)) {
       o.log = {};
       for (const [id, sets] of Object.entries(r.log)) {
@@ -677,7 +707,30 @@ function renderDay() {
   }
   if (x.kind !== "rest") h += `<label class="field" style="margin-top:14px">Notiz<textarea id="note-${d}" data-note="1" placeholder="Wie lief's? Technik, Gefühl, Schmerzen …">${esc(rec.note || "")}</textarea></label>`;
   h += `</section>`;
+  const cw = coreFor(d);
+  if (cw) {
+    const c = rec.core || {}, cd = coreDone(d);
+    h += `<section class="card" style="margin-top:14px"><div class="session-head"><div>
+        <span class="tag k-mob">Zusatz</span><h2 style="margin-top:6px">${esc(cw.title)}</h2>
+        <div class="meta">ca. 20 min · getrennt vom übrigen Training</div></div>
+        <button class="donebtn" id="coreDone" aria-pressed="${cd}">${cd ? "✓ Erledigt" : "Erledigt"}</button></div>
+      <p class="muted" style="font-size:13px;margin:8px 0 0">Gegen das Absacken des Beckens beim Laufen. Schwächere Seite zuerst, beide Seiten gleich oft. Nicht direkt vor einem langen Lauf.${inRunc(d) ? " Im Runcember nur 2 Sätze." : ""}</p>`;
+    cw.ex.forEach(id => {
+      const e = CORE_EX[id], on = !!(c.ex || {})[id];
+      h += `<div class="ex"><div class="ex-head"><span class="ex-name">${esc(e.name)}</span>
+          <button class="setchk" data-core="${id}" aria-pressed="${on}" aria-label="${esc(e.name)} abhaken">✓</button></div>
+        <div class="ex-target num">${esc(e.dose)}</div><div class="tip">${esc(e.tip)}</div></div>`;
+    });
+    h += `</section>`;
+  }
   $view.innerHTML = h;
+  $view.querySelectorAll("[data-core]").forEach(b => b.onclick = () => {
+    const r = ensure(d); r.core = r.core || {}; r.core.ex = r.core.ex || {};
+    if (r.core.ex[b.dataset.core]) delete r.core.ex[b.dataset.core]; else r.core.ex[b.dataset.core] = true;
+    persist("sessions/" + d, r, true); renderDay();
+  });
+  const cdb = document.getElementById("coreDone");
+  if (cdb) cdb.onclick = () => { const r = ensure(d); r.core = r.core || {}; r.core.done = !coreDone(d); if (!r.core.done) r.core.ex = {}; persist("sessions/" + d, r, true); renderDay(); };
 
   document.getElementById("prevDay").onclick = () => { state.date = addDays(state.date, -1); state.movePick = null; render(); };
   document.getElementById("nextDay").onclick = () => { state.date = addDays(state.date, 1); state.movePick = null; render(); };
@@ -735,7 +788,7 @@ function renderWeek() {
     const flag = x.skipped ? `<span class="flag">ausgelassen</span>` : x.movedFrom ? `<span class="flag">von ${DAYS[parse(x.movedFrom).getDay()]}</span>` : "";
     const title = x.skipped ? `<s>${esc(x.orig.title)}</s>` : esc(x.title);
     const info = `<div><div class="dname">${DAYS[parse(d).getDay()]}</div><div class="ddate">${fmtShort(d)}</div></div>
-      <div style="min-width:0"><div class="wt">${title} ${flag}</div><div class="wd">${tagOf(x, ' style="margin-right:6px"')}${esc(x.dur || "")}</div></div>`;
+      <div style="min-width:0"><div class="wt">${title} ${flag}</div><div class="wd">${tagOf(x, ' style="margin-right:6px"')}${esc(x.dur || "")}</div>${coreFor(d) ? `<div class="wd" style="margin-top:3px"><span class="tag k-mob" style="margin-right:6px">Zusatz</span>${esc(coreFor(d).title)}${coreDone(d) ? " ✓" : ""}</div>` : ""}</div>`;
     if (edit) {
       const locked = fixedDate(d);
       rows += `<div class="wday editing${d === TODAY ? " is-today" : ""}">${info}
@@ -751,6 +804,7 @@ function renderWeek() {
       </button>`;
     }
   }
+  const coreDays = [0,1,2,3,4,5,6].map(i => addDays(ws, i)).filter(coreFor), coreN = coreDays.length, coreD = coreDays.filter(coreDone).length;
   const x0 = sessionFor(ws);
   const wk = phaseOf(ws).id === "b1" ? `Woche ${block1Week(ws)} von Block 1` : phaseOf(ws).label;
   $view.innerHTML = `<div class="daynav">
@@ -762,6 +816,7 @@ function renderWeek() {
       <div class="stat"><div class="v">${num(Math.round(doneH*10)/10)} h</div><div class="l">erledigt</div></div>
       <div class="stat"><div class="v">${doneN}/${total}</div><div class="l">Einheiten</div></div>
     </div>
+    ${coreN ? `<p class="muted" style="margin:0;font-size:13px">Hüfte/Core: ${coreD} von ${coreN} erledigt</p>` : ""}
     <div class="row between"><span class="muted" style="font-size:13px">${edit ? "↑ ↓ tauscht mit dem Nachbartag, ✕ lässt die Einheit diese Woche aus." : weekChanged(ws) ? "Diese Woche ist angepasst." : ""}</span>
       <button class="chip" id="weekEdit">${edit ? "Fertig" : "Woche bearbeiten"}</button></div>
     <div class="week">${rows}</div>
